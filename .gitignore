@@ -1,0 +1,5 @@
+# 构建产物和原厂文件都不进仓库
+build/
+*.bin
+result*/
+__pycache__/
