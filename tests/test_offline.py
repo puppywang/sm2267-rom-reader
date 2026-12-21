@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """离线测试：用一个模拟的桥 + ROM 跑完整流程，不需要硬件，也不需要原厂文件。
+另外检查 build.py 生成的容器头部格式（不需要汇编器）。
 
   python tests/test_offline.py
 
@@ -18,6 +19,9 @@ ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("reader", ROOT / "tools" / "reader.py")
 reader = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(reader)
+spec = importlib.util.spec_from_file_location("build", ROOT / "tools" / "build.py")
+build = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(build)
 
 
 def synthetic_container(seed=1):
@@ -142,6 +146,12 @@ def main():
         expect("未验证的容器默认被拒绝", False)
     except ValueError:
         expect("未验证的容器默认被拒绝", True)
+
+    rng = random.Random(3)
+    built = build.build_container(bytes(rng.getrandbits(8) for _ in range(build.CODE_SIZE)))
+    allowed = {0x05} | set(range(0x10, 0x28)) | set(range(0x290, 0x2C0))
+    expect("生成的头部只在已知位置有非零字节", all(b == 0 or i in allowed for i, b in enumerate(built[:0x400])))
+    expect("生成的容器能通过 reader 的格式检查", len(reader.plan(built, allow_unverified=True)) == 3840)
 
     bridge = SimulatedBridge(image)
     outcome, error, engine, files = run(image, bridge)

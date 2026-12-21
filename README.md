@@ -26,18 +26,20 @@
 
 ## 你需要准备
 
-1. **你自己的 `MPISP2267XT.bin`**。容器的前 0x400 字节头部要从这个原厂文件里复制。本仓库不包含任何原厂文件，也不提供下载。
-2. 汇编器，二选一：
+不需要任何原厂文件。容器头部由 `build.py` 自己生成，源码不改时，生成的容器和当时上盘跑通的那份逐字节一致。本仓库不包含原厂文件，也不提供下载。
+
+
+1. 汇编器，二选一：
    - `pip install keystone-engine`；
    - 或 GNU `arm-none-eabi-as` 加 `arm-none-eabi-objcopy`。
-3. 64 位 Linux 和 root 权限（用 usbfs 直接收发 USB）。
-4. JMS583 硬盘盒，并让主控进入 ROM 模式。见 [docs/hardware.md](docs/hardware.md)。
+2. 64 位 Linux 和 root 权限（用 usbfs 直接收发 USB）。
+3. JMS583 硬盘盒，并让主控进入 ROM 模式。见 [docs/hardware.md](docs/hardware.md)。
 
 ## 用法
 
 ```sh
 # 1. 汇编并打包（在 Windows/macOS/Linux 上都可以）
-python tools/build.py --vendor /path/to/MPISP2267XT.bin
+python tools/build.py
 #    输出 build/payload.bin、build/container.bin，并告诉你与验证过的版本是否一致
 
 # 2. 离线测试（模拟设备，不碰硬件）
@@ -90,12 +92,12 @@ It is **not** a data-recovery tool. It does no ECC correction, descrambling, map
 
 It has been run exactly once, on one YMTC PC300 1 TB (SM2267AB, NAND ID `9B C4 28 49 20`) behind a JMS583 bridge on USB 2, on 64-bit Linux.
 
-No vendor files are included. To build the container you need your own `MPISP2267XT.bin`, whose first 0x400 bytes are used as the header.
+No vendor files are included or needed. `build.py` generates the container header itself; with unmodified sources the container is byte-identical to the one that ran on hardware.
 
 Build:
 
 ```sh
-python tools/build.py --vendor MPISP2267XT.bin
+python tools/build.py
 ```
 
 Test offline:

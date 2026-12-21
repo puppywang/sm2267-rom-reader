@@ -2,8 +2,8 @@
 """把 firmware/slc-read.S 汇编成小程序，并（可选）打包成 ROM 可以下载的容器。
 
 用法：
-  python tools/build.py                          # 只汇编，输出 build/payload.bin
-  python tools/build.py --vendor MPISP2267XT.bin # 再打包成 build/container.bin
+  python tools/build.py                             # 汇编并打包，输出 build/payload.bin 和 build/container.bin
+  python tools/build.py --vendor MPISP2267XT.bin    # 同上，另外拿原厂文件的头部核对一遍（可选）
 
 汇编器二选一：
   - keystone：pip install keystone-engine（默认优先）
@@ -11,12 +11,14 @@
     或者让它们在 PATH 里
 
 容器格式（0x16400 字节）：
-  0x000..0x3FF  头部。本工具不自带头部，从你自己手里的 MPISP2267XT.bin 复制前 0x400 字节，
-                只改 0x2A0..0x2BF 这 32 字节（新载荷的 SHA-256）。
-                0x290 处 4 个小端 32 位字必须是 (2, 0x400, 0x16000, 0xA000)。
+  0x000..0x3FF  头部，由本工具生成。1024 字节里只有下面几处不是 0：
+                0x005        1
+                0x010..0x027 6 个小端 32 位字：0x126F, 0x20201013, 0x5900, 0x40, 0x40, 1
+                             （含义没有逐个弄清，照当时上盘那份写，不要改）
+                0x290..0x29F (2, 0x400, 0x16000, 0xA000)：类型？/ 载荷偏移 / 载荷长度 / 加载地址
+                0x2A0..0x2BF 载荷的 SHA-256
   0x400..       载荷 0x16000 字节：小程序（0xC20 字节）后面补 0。
-ROM 只核对载荷的 SHA-256，不验签名。不用原厂头部、自己生成头部的做法见 docs/how-it-works.md，
-那条路没有上盘测过。
+ROM 只核对载荷的 SHA-256，不验签名。源码不改时，生成的容器和 2026-10-18 上盘跑通的那份逐字节一致。
 """
 import argparse
 import hashlib
@@ -36,6 +38,9 @@ HEADER_SIZE = 0x400
 PAYLOAD_SIZE = 0x16000
 CONTAINER_SIZE = HEADER_SIZE + PAYLOAD_SIZE
 HEADER_FIELDS = (2, HEADER_SIZE, PAYLOAD_SIZE, BASE_ADDRESS)
+# 头部里除 0x290 字段和哈希以外的非零值，与 2026-10-18 上盘的容器相同：
+HEADER_BYTE_05 = 1
+HEADER_WORDS_010 = (0x126F, 0x20201013, 0x5900, 0x40, 0x40, 1)
 
 # 2026-10-18 实际上盘跑通的那一版（见 README）：
 EXPECTED_CODE_SHA256 = "bbfd7c1a20e30d2ad1adfa42d55fc3e9bb27b1d77926041d93941ae50cb1b16d"
@@ -119,24 +124,37 @@ def check_code(code):
     return "通过（无调用、无栈、无协处理器写）"
 
 
-def build_container(code, vendor):
-    if len(vendor) < HEADER_SIZE:
-        raise RuntimeError("MPISP2267XT.bin 太短")
-    fields = struct.unpack_from("<4I", vendor, 0x290)
-    if fields != HEADER_FIELDS:
-        raise RuntimeError("MPISP2267XT.bin 头部 0x290 字段不是预期的 (2, 0x400, 0x16000, 0xA000)："
-                           + ", ".join(hex(x) for x in fields))
-    payload = code + bytes(PAYLOAD_SIZE - len(code))
-    header = bytearray(vendor[:HEADER_SIZE])
+def make_header(payload):
+    header = bytearray(HEADER_SIZE)
+    header[0x05] = HEADER_BYTE_05
+    struct.pack_into("<6I", header, 0x10, *HEADER_WORDS_010)
+    struct.pack_into("<4I", header, 0x290, *HEADER_FIELDS)
     header[0x2A0:0x2C0] = hashlib.sha256(payload).digest()
-    container = bytes(header) + payload
+    return bytes(header)
+
+
+def build_container(code):
+    payload = code + bytes(PAYLOAD_SIZE - len(code))
+    container = make_header(payload) + payload
     assert len(container) == CONTAINER_SIZE
     return container
 
 
+def compare_vendor_header(container, vendor):
+    """拿原厂文件的头部核对生成的头部；哈希那 32 字节本来就不同，不比。"""
+    if len(vendor) < HEADER_SIZE:
+        return "MPISP2267XT.bin 太短"
+    ours, theirs = bytearray(container[:HEADER_SIZE]), bytearray(vendor[:HEADER_SIZE])
+    ours[0x2A0:0x2C0] = theirs[0x2A0:0x2C0] = bytes(32)
+    diff = [i for i in range(HEADER_SIZE) if ours[i] != theirs[i]]
+    if not diff:
+        return "与原厂头部一致（哈希以外）"
+    return f"与原厂头部有 {len(diff)} 字节不同，首个在 0x{diff[0]:03X}；以生成的为准"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--vendor", type=Path, help="你自己的 MPISP2267XT.bin，只取前 0x400 字节作头部")
+    parser.add_argument("--vendor", type=Path, help="可选：原厂 MPISP2267XT.bin，只用来核对生成的头部")
     parser.add_argument("--assembler", choices=("auto", "keystone", "gnu"), default="auto")
     parser.add_argument("--gnu-bin", help="arm-none-eabi-* 所在目录")
     parser.add_argument("--out", type=Path, default=ROOT / "build")
@@ -153,14 +171,13 @@ def main():
     (args.out / "payload.bin").write_bytes(code)
     print(f"已写出：{args.out / 'payload.bin'}")
 
-    if args.vendor is None:
-        print("没给 --vendor，不生成容器。")
-        return 0
-    vendor = args.vendor.read_bytes()
-    vendor_sha = hashlib.sha256(vendor).hexdigest()
-    print(f"MPISP2267XT.bin SHA-256：{vendor_sha}")
-    print("  与当时使用的版本一致" if vendor_sha == KNOWN_VENDOR_SHA256 else "  与当时使用的版本不同，头部其他字段可能有差别，没有上盘测过")
-    container = build_container(code, vendor)
+    container = build_container(code)
+    if args.vendor is not None:
+        vendor = args.vendor.read_bytes()
+        vendor_sha = hashlib.sha256(vendor).hexdigest()
+        print(f"MPISP2267XT.bin SHA-256：{vendor_sha}"
+              + ("（与当时使用的版本一致）" if vendor_sha == KNOWN_VENDOR_SHA256 else ""))
+        print(f"头部核对：{compare_vendor_header(container, vendor)}")
     container_sha = hashlib.sha256(container).hexdigest()
     print(f"容器 SHA-256：{container_sha}")
     if container_sha == EXPECTED_CONTAINER_SHA256:
